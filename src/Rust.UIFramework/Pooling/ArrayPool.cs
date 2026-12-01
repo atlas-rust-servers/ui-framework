@@ -110,6 +110,7 @@ internal class ArrayPool<T> : BasePool
     {
         protected override void OnInit(UiPluginPool pluginPool)
         {
+            base.OnInit(pluginPool);
             policy.SetPool(this);
         }
     }

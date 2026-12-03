@@ -89,7 +89,7 @@ internal class UiImageDatabase : BaseUiFrameworkLibrary, ISingleton, IImageDatab
         return id;
     }
 
-    public SaveVersion GetSaveVersion(ICommunityEntity entity) => new(ulong.MaxValue);
+    public SaveVersion GetSaveVersion(ICommunityEntity entity) => new(ulong.MaxValue - 1);
     
     public void OnImageRegistered(ImageId id)
     {

@@ -79,6 +79,7 @@ internal class ImageStorageData : BaseDataFile<ImageStorageData>
     {
         _urlImages.Clear();
         _pluginImages.Clear();
+        _borderRadiusImages.Clear();
         OnDataChanged();
     }
 }

@@ -10,7 +10,6 @@ internal static class Crc
     {
         CRC.Reset();
         CRC.SlurpBlock(data, 0, data.Length);
-        CRC.UpdateCRC((byte) FileStorage.Type.png);
         return (uint)CRC.Crc32Result;
     }
 }

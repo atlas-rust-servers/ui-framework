@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Collections.Generic;
+using Oxide.Ext.UiFramework.Libraries;
 using Oxide.Ext.UiFramework.Plugins;
 using Oxide.Ext.UiFramework.Pooling;
 
@@ -36,6 +37,20 @@ public static class ConcurrentDictionaryExt
         public PooledDictionaryEnumerator<TKey, TValue> GetEnumeratorPooled(IUiFrameworkPlugin plugin)
         {
             return PooledDictionaryEnumerator<TKey, TValue>.Create(plugin, dictionary.ToArrayPooled(plugin));
+        }
+
+        public bool TryRemoveByValue(TValue value)
+        {
+            bool removed = false;
+            foreach (KeyValuePair<TKey, TValue> pair in dictionary)
+            {
+                if (EqualityComparer<TValue>.Default.Equals(pair.Value, value))
+                {
+                    removed |= ((ICollection<KeyValuePair<TKey, TValue>>)dictionary).Remove(pair);
+                }
+            }
+
+            return removed;
         }
     }
 }

@@ -90,6 +90,7 @@ public class PieMenuBuilder : BasePieMenuBuilder
 
     protected override void EnterPool()
     {
+        base.EnterPool();
         Plugin = null;
         _closeCommand = null;
         _items.FreeValues();

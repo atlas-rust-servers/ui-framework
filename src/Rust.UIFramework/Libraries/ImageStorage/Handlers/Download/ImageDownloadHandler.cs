@@ -126,6 +126,7 @@ internal class ImageDownloadHandler : ISingleton, IUiChannelAsyncProcess<Downloa
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            request.OnDownloadFailed(HttpStatusCode.ServiceUnavailable, ex.Message);
             _logger.Exception("An error occured downloading image. ID: {0} Plugin: {1} Url: {2} Attempt: {3}", request.Id, request.PluginCreator, request.Url, request.State.Attempts, ex);
         }
         

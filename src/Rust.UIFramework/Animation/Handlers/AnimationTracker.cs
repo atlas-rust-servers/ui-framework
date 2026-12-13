@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Network;
 using Oxide.Ext.UiFramework.Libraries;
@@ -65,7 +65,11 @@ internal class AnimationTracker : ISingleton
         {
             animations.Add(id);
         }
-        animationPanels.Add(playerPanel);
+
+        if (!animationPanels.Contains(playerPanel))
+        {
+            animationPanels.Add(playerPanel);
+        }
     }
 
     public void GetAnimations(ulong playerId, string name, List<AnimationRef<ISendableAnimation>> animations)
@@ -96,23 +100,31 @@ internal class AnimationTracker : ISingleton
 
     public void OnAnimationFinalized(AnimationId id)
     {
-        if (_animatedPlayers.TryRemove(id, out List<PlayerPanel> playerPanels))
+        if (!_animatedPlayers.TryRemove(id, out List<PlayerPanel> playerPanels))
         {
-            for (int index = 0; index < playerPanels.Count; index++)
+            return;
+        }
+
+        for (int index = 0; index < playerPanels.Count; index++)
+        {
+            PlayerPanel playerPanel = playerPanels[index];
+            if (!_playerPanels.TryGetValue(playerPanel, out List<AnimationId> animations))
             {
-                PlayerPanel playerPanel = playerPanels[index];
-                if (_playerPanels.TryGetValue(playerPanel, out List<AnimationId> animations))
-                {
-                    animations.Remove(id);
-                    if (animations.Count == 0 && _playerPanels.TryRemove(playerPanel, out _))
-                    {
-                        UiPool.Internal.FreeList(animations);
-                    }
-                }
+                continue;
             }
 
-            UiPool.Internal.FreeList(playerPanels);
+            if (!animations.Remove(id))
+            {
+                continue;
+            }
+
+            if (animations.Count == 0 && _playerPanels.TryRemove(playerPanel, out List<AnimationId> removedAnimations))
+            {
+                UiPool.Internal.FreeList(removedAnimations);
+            }
         }
+
+        UiPool.Internal.FreeList(playerPanels);
     }
 
     public void RemoveUiForSend(SendInfo send, List<string> names)
@@ -159,15 +171,22 @@ internal class AnimationTracker : ISingleton
     private void RemoveUiForSend(ulong playerId, string name)
     {
         PlayerPanel playerPanel = new(playerId, name);
-        if (_playerPanels.Remove(playerPanel, out List<AnimationId> ids))
+        if (!_playerPanels.TryRemove(playerPanel, out List<AnimationId> ids))
         {
-            for (int index = 0; index < ids.Count; index++)
-            {
-                AnimationId id = ids[index];
-                Singleton<AnimationData>.Instance.GetSendableAnimation(id)?.RemovePlayer(playerId);
-            }
-            UiPool.Internal.FreeList(ids);
+            return;
         }
+
+        for (int index = 0; index < ids.Count; index++)
+        {
+            AnimationId id = ids[index];
+            Singleton<AnimationData>.Instance.GetSendableAnimation(id)?.RemovePlayer(playerId);
+            if (_animatedPlayers.TryGetValue(id, out List<PlayerPanel> playerPanels))
+            {
+                playerPanels.Remove(playerPanel);
+            }
+        }
+
+        UiPool.Internal.FreeList(ids);
     }
 
     private readonly record struct PlayerPanel(ulong PlayerId, string PanelName);

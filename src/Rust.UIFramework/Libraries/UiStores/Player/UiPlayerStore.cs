@@ -42,7 +42,7 @@ public class UiPlayerStore : BaseUiFrameworkLibrary, ISingleton
     public T GetStore<T>(IUiFrameworkPlugin plugin, BasePlayer player) where T : class, IPlayerStore
     {
         if (!player) throw new ArgumentNullException(nameof(player));
-        return GetStore<T>(plugin, player.userID.Get());
+        return GetStore<T>(plugin, player.userID);
     }
 
     public T GetStore<T>(IUiFrameworkPlugin plugin, ulong playerId) where T : class, IPlayerStore
@@ -60,7 +60,7 @@ public class UiPlayerStore : BaseUiFrameworkLibrary, ISingleton
     public void RemoveStore(IUiFrameworkPlugin plugin, BasePlayer player)
     {
         if (!player) throw new ArgumentNullException(nameof(player));
-        RemoveStore(plugin, player.userID.Get());
+        RemoveStore(plugin, player.userID);
     }
     
     public void RemoveStore(IUiFrameworkPlugin plugin, ulong playerId)
@@ -70,7 +70,7 @@ public class UiPlayerStore : BaseUiFrameworkLibrary, ISingleton
         _stores.TryRemove(new PluginPlayerStore(plugin.Id(), playerId), out _);
     }
 
-    public T GetOrCreateStore<T>(IUiFrameworkPlugin plugin, BasePlayer player) where T : class, IPlayerStore => GetOrCreateStore<T>(plugin, player.userID.Get());
+    public T GetOrCreateStore<T>(IUiFrameworkPlugin plugin, BasePlayer player) where T : class, IPlayerStore => GetOrCreateStore<T>(plugin, player.userID);
 
     public T GetOrCreateStore<T>(IUiFrameworkPlugin plugin, ulong playerId) where T : class, IPlayerStore => (T)GetOrCreateStore(plugin.Id(), playerId);
     
@@ -105,7 +105,7 @@ public class UiPlayerStore : BaseUiFrameworkLibrary, ISingleton
 
     protected override void OnPlayerDisconnected(BasePlayer player)
     {
-        ulong playerId = player.userID.Get();
+        ulong playerId = player.userID;
         foreach (PluginPlayerStore key in _stores.Keys)
         {
             if (key.PlayerId != playerId)

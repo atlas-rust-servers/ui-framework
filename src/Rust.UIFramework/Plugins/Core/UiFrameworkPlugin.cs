@@ -147,7 +147,7 @@ internal class UiFrameworkPlugin : BaseUiFrameworkPlugin, IUiFrameworkCorePlugin
             if (player)
             {
                 BaseUiFrameworkLibrary.ProcessOnPlayerDisconnected(player);
-                Singleton<AnimationHandler>.Instance.OnPlayerDisconnected(player.userID.Get());
+                Singleton<AnimationHandler>.Instance.OnPlayerDisconnected(player.userID);
             }
         }
         catch(Exception ex)

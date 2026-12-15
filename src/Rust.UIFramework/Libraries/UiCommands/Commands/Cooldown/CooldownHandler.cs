@@ -17,7 +17,7 @@ internal class CooldownHandler(RegisteredCommand command, float cooldown, string
             return true;
         }
         
-        _cooldownExpires.TryAdd(player.userID.Get()); 
+        _cooldownExpires.TryAdd(player.userID); 
         return false;
     }
 

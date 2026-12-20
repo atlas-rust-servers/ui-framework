@@ -1,9 +1,9 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using Network;
 using Oxide.Ext.UiFramework.Config;
-using Oxide.Ext.UiFramework.Exceptions;
 using Oxide.Ext.UiFramework.Extensions;
 using Oxide.Ext.UiFramework.Helpers;
 using Oxide.Ext.UiFramework.Json;
@@ -20,6 +20,8 @@ internal class AnimationHandler : ISingleton
 {
     private readonly CancellationTokenSource _cancellationTokenSource = new();
     private readonly AutoResetEvent _reset = new(false);
+    private readonly List<(SendInfo Send, int End)> _players = [];
+    private readonly List<AnimationId> _animationIds = [];
     private int _sendCount;
     private readonly IUiLogger _logger = Singleton<UiLoggerFactory>.Instance.CreateExtensionLogger<AnimationHandler>();
     private bool _isPaused = true;
@@ -57,10 +59,10 @@ internal class AnimationHandler : ISingleton
             return;
         }
 
+        AnimationId id = animation.Id;
         animation.Send = send;
         animation.ChangeState(AnimationState.Queued);
-        AnimationException.ThrowIfMissingSend(animation);
-        Singleton<AnimationData>.Instance.OnAnimationQueued(animation);
+        Singleton<AnimationData>.Instance.OnAnimationQueued(id, animation);
         _reset.Set();
         _logger.Debug("Adding animation {0}", animation.Id);
     }
@@ -119,32 +121,49 @@ internal class AnimationHandler : ISingleton
     
     private void ProcessAnimations()
     {
-        foreach (PlayerAnimationData playerAnimations in Singleton<AnimationData>.Instance.PlayerAnimations.GetEnumeratorPooled(UiFrameworkPlugin.Instance).Values)
+        AnimationData data = Singleton<AnimationData>.Instance;
+        try
         {
-            JsonFrameworkWriter writer = Create();
-            bool hasAnimations = false;
-            foreach (ISendableAnimation animation in playerAnimations.Animations.GetEnumeratorPooled(UiFrameworkPlugin.Instance).Values)
+            data.BeginFrame(_players, _animationIds);
+            int index = 0;
+            foreach ((SendInfo send, int end) in _players)
             {
-                if (ProcessAnimation(animation, writer))
-                    hasAnimations = true;
+                JsonFrameworkWriter writer = Create();
+                bool hasAnimations = false;
+                while (index < end)
+                {
+                    AnimationId id = _animationIds[index++];
+                    if (data.TryGetSendableAnimation(id, out ISendableAnimation animation) &&
+                        animation.Id == id && ProcessAnimation(animation, writer))
+                        hasAnimations = true;
+                }
+
+                if (hasAnimations)
+                    HandleSendAnimation(writer, send);
+                else
+                    writer.Dispose();
             }
 
-            if (hasAnimations)
-                HandleSendAnimation(writer, playerAnimations.Send);
-            else
-                writer.Dispose();
+            foreach ((AnimationId id, ISendableAnimation animation) in data.GroupAnimations.GetEnumeratorPooled(UiFrameworkPlugin.Instance))
+            {
+                if (animation.Id != id || !data.TryGetAnimation(id, out _))
+                    continue;
+
+                JsonFrameworkWriter writer = Create();
+                if (ProcessAnimation(animation, writer))
+                    HandleSendAnimation(writer, animation.Send);
+                else
+                    writer.Dispose();
+            }
         }
-        
-        foreach (ISendableAnimation animation in Singleton<AnimationData>.Instance.GroupAnimations.GetEnumeratorPooled(UiFrameworkPlugin.Instance).Values)
+        finally
         {
-            JsonFrameworkWriter writer = Create();
-            if (ProcessAnimation(animation, writer))
-                HandleSendAnimation(writer, animation.Send);
-            else
-                writer.Dispose();
+            _players.Clear();
+            _animationIds.Clear();
+            data.EndFrame();
         }
 
-        Singleton<AnimationData>.Instance.CleanupCompletedAnimations();
+        data.CleanupCompletedAnimations();
     }
 
     private bool ProcessAnimation(ISendableAnimation animation, JsonFrameworkWriter writer)

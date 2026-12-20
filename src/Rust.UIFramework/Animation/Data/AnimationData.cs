@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using Network;
 using Oxide.Ext.UiFramework.Exceptions;
 using Oxide.Ext.UiFramework.Extensions;
 using Oxide.Ext.UiFramework.Logging;
@@ -14,12 +15,16 @@ internal class AnimationData : ISingleton
 {
     private readonly ConcurrentDictionary<AnimationId, IAnimation> _allAnimations = new();
     private readonly ConcurrentDictionary<AnimationId, ISendableAnimation> _groupAnimations = new();
-    private readonly ConcurrentDictionary<AnimationId, PlayerAnimationData> _animationPlayer = new();
-    private readonly ConcurrentDictionary<ulong, PlayerAnimationData> _playerAnimations = new();
+    // Publish and retire a player and both indexes together. Only IDs and SendInfo escape the lock.
+    private readonly object _playerLock = new();
+    private bool _processingFrame;
+    private readonly List<(AnimationId Id, IAnimation Animation)> _pendingDisposals = [];
+    private readonly List<PlayerAnimationData> _activePlayers = [];
+    private readonly Dictionary<AnimationId, PlayerAnimationData> _animationPlayer = new();
+    private readonly Dictionary<ulong, PlayerAnimationData> _playerAnimations = new();
     private readonly IUiLogger _logger = Singleton<UiLoggerFactory>.Instance.CreateExtensionLogger<AnimationData>();
 
     internal ConcurrentDictionary<AnimationId, ISendableAnimation> GroupAnimations => _groupAnimations;
-    internal ConcurrentDictionary<ulong, PlayerAnimationData> PlayerAnimations => _playerAnimations;
     
     public int Count => _allAnimations.Count;
 
@@ -46,21 +51,77 @@ internal class AnimationData : ISingleton
         _allAnimations[animation.Id] = animation;
     }
     
-    public void OnAnimationQueued(ISendableAnimation animation)
+    public void OnAnimationQueued(AnimationId id, ISendableAnimation animation)
     {
-        if (animation == null) throw new ArgumentNullException(nameof(animation));
-        AnimationException.ThrowIfMissingSend(animation);
-        if (animation.TryGetSinglePlayer(out ulong playerId))
+        lock (_playerLock)
         {
-            PlayerAnimationData animations = _playerAnimations.GetOrAdd(playerId, static (id, anim) => PlayerAnimationData.Create(anim, id), animation);
-            animations.AddAnimation(animation);
-            _animationPlayer[animation.Id] = animations;
-            return;
-        }
+            // Cancellation or unload may have won the race with the send thread.
+            if (!_allAnimations.TryGetValue(id, out IAnimation current) || current != animation || animation.Id != id)
+                return;
 
-        _groupAnimations[animation.Id] = animation;
+            AnimationException.ThrowIfMissingSend(animation);
+            if (!animation.TryGetSinglePlayer(out ulong playerId))
+            {
+                _groupAnimations[id] = animation;
+                return;
+            }
+
+            if (_animationPlayer.ContainsKey(id))
+                return;
+
+            if (!_playerAnimations.TryGetValue(playerId, out PlayerAnimationData player))
+            {
+                player = PlayerAnimationData.Create(animation, playerId);
+                player.Index = _activePlayers.Count;
+                _activePlayers.Add(player);
+                _playerAnimations.Add(playerId, player);
+            }
+
+            player.Animations.Add(id);
+            _animationPlayer.Add(id, player);
+        }
     }
-    
+
+    internal void BeginFrame(List<(SendInfo Send, int End)> players, List<AnimationId> ids)
+    {
+        lock (_playerLock)
+        {
+            _processingFrame = true;
+            foreach (PlayerAnimationData player in _activePlayers)
+            {
+                ids.AddRange(player.Animations);
+                players.Add((player.Send, ids.Count));
+            }
+        }
+    }
+
+    internal void EndFrame()
+    {
+        lock (_playerLock)
+            _processingFrame = false;
+
+        // Only the animation thread starts a frame. Removals now dispose directly.
+        try
+        {
+            foreach ((AnimationId id, IAnimation animation) in _pendingDisposals)
+                DisposeAnimation(id, animation);
+        }
+        finally
+        {
+            _pendingDisposals.Clear();
+        }
+    }
+
+    private void DetachPlayer(PlayerAnimationData player)
+    {
+        _playerAnimations.Remove(player.PlayerId);
+        int last = _activePlayers.Count - 1;
+        PlayerAnimationData moved = _activePlayers[last];
+        _activePlayers[player.Index] = moved;
+        moved.Index = player.Index;
+        _activePlayers.RemoveAt(last);
+    }
+
     public void RemoveAnimation(AnimationId id)
     {
         if (!id.IsValid)
@@ -74,13 +135,34 @@ internal class AnimationData : ISingleton
             return;
         }
 
-        if (_animationPlayer.TryRemove(id, out PlayerAnimationData playerData))
+        lock (_playerLock)
         {
-            RemoveSinglePlayerAnimation(id, playerData, (ISendableAnimation)animation);
+            if (_animationPlayer.TryGetValue(id, out PlayerAnimationData player))
+            {
+                _animationPlayer.Remove(id);
+                player.Animations.Remove(id);
+                if (player.Animations.Count == 0)
+                {
+                    DetachPlayer(player);
+                    player.Dispose();
+                }
+            }
+
+            _groupAnimations.TryRemove(id, out _);
+
+            // Disconnect/unload can remove an animation while OnTick still owns it.
+            if (_processingFrame)
+            {
+                _pendingDisposals.Add((id, animation));
+                return;
+            }
         }
-        
-        _groupAnimations.TryRemove(id, out ISendableAnimation _);
-        
+
+        DisposeAnimation(id, animation);
+    }
+
+    private void DisposeAnimation(AnimationId id, IAnimation animation)
+    {
         if (animation.Id != id)
         {
             _logger.Debug($"{nameof(RemoveAnimation)} Animation ID does not match ID: {{0}} Animation.Id: {{1}}", id, animation.Id);
@@ -89,14 +171,6 @@ internal class AnimationData : ISingleton
 
         animation.Parent?.RemoveChild(animation);
         animation.TryDispose();
-    }
-
-    private void RemoveSinglePlayerAnimation(AnimationId id, PlayerAnimationData playerAnimations, ISendableAnimation sendable)
-    {
-        _animationPlayer.TryRemove(id, out _);
-        playerAnimations.RemoveAnimation(sendable);
-        //Don't dispose PlayerAnimationData when empty - racy with concurrent OnAnimationQueued from the send thread.
-        //Empty PlayerAnimationData is bounded by max player count and disposed on disconnect.
     }
 
     public void CleanupCompletedAnimations()
@@ -129,13 +203,22 @@ internal class AnimationData : ISingleton
     
     public void OnPlayerDisconnected(ulong playerId)
     {
-        if (_playerAnimations.TryRemove(playerId, out PlayerAnimationData animations))
+        PlayerAnimationData player;
+        lock (_playerLock)
         {
-            foreach (KeyValuePair<AnimationId, ISendableAnimation> pair in animations.Animations)
+            if (_playerAnimations.TryGetValue(playerId, out player))
             {
-                RemoveAnimation(pair.Key);
+                DetachPlayer(player);
+                foreach (AnimationId id in player.Animations)
+                    _animationPlayer.Remove(id);
             }
-            animations.Dispose();
+        }
+
+        if (player != null)
+        {
+            foreach (AnimationId id in player.Animations)
+                RemoveAnimation(id);
+            player.Dispose();
         }
 
         foreach (ISendableAnimation animation in _groupAnimations.Values)
@@ -146,11 +229,11 @@ internal class AnimationData : ISingleton
 
     public void CancelPluginAnimations(IUiFrameworkPlugin plugin)
     {
-        foreach (IAnimation animation in _allAnimations.GetEnumeratorPooled(UiFrameworkPlugin.Instance).Values)
+        foreach ((AnimationId id, IAnimation animation) in _allAnimations.GetEnumeratorPooled(UiFrameworkPlugin.Instance))
         {
-            if (animation.Plugin == plugin)
+            if (animation.Id == id && animation.Plugin == plugin)
             {
-                RemoveAnimation(animation.Id);
+                RemoveAnimation(id);
             }
         }
     }
